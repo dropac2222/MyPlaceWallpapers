@@ -14,6 +14,10 @@ public sealed class WeatherSnapshot
     public List<string> Conditions { get; set; } = new();
     public double? TemperatureC { get; set; }
     public DateTimeOffset ObtainedAt { get; set; }
+
+    /// <summary>Для какой точки получена погода (нужно, чтобы понять, что человек уехал далеко).</summary>
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
     public string Source { get; set; } = "";
 }
 

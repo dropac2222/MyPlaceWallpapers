@@ -39,7 +39,7 @@ public static class TimeOfDayCalculator
     }
 
     /// <summary>Запасной вариант без солнца: 6–11 утро, 11–17 день, 17–22 вечер, иначе ночь.</summary>
-    private static TimeOfDay ByClock(DateTimeOffset now)
+    public static TimeOfDay ByClock(DateTimeOffset now)
     {
         int hour = now.Hour;
         if (hour >= 6 && hour < 11) return TimeOfDay.Morning;

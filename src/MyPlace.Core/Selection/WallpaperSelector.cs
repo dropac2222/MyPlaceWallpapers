@@ -47,7 +47,10 @@ public static class WallpaperSelector
             if (tags == 0) continue; // событийный файл вне события не показываем никогда
 
             int season = Rank(item.Seasons, s => s == context.Season);
-            int weather = Rank(item.Weather, w => ContainsText(context.Weather, w));
+            // Погода неизвестна (нет интернета и нет сохранённой) — не отдаём предпочтение никому.
+            int weather = context.Weather.Count == 0
+                ? 1
+                : Rank(item.Weather, w => ContainsText(context.Weather, w));
             int time = Rank(item.TimesOfDay, t => t == context.TimeOfDay);
 
             if (options.StrictSeason && season == 0) continue;
