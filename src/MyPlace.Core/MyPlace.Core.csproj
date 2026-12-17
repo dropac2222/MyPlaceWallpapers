@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Ядро: чистая логика без привязки к Windows. Его же будет использовать Android-версия. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>MyPlace.Core</RootNamespace>
+  </PropertyGroup>
+
+</Project>
