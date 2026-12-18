@@ -23,12 +23,12 @@
 ```
 MyPlaceWallpapers/
   src/
-    MyPlace.Core/           ← ГОТОВО (этап 1): чистая логика, без Windows
+    MyPlace.Core/           ← чистая логика, без Windows (движок, выбор, погода, хранение)
       Models/                 места, файлы, настройки, условия
       Context/                сезон, световой день, время суток, определение пункта
       Selection/              выбор обоев
       Storage/                папка данных, безопасная запись JSON
-    MyPlace.App.Windows/    ← этап 3+: окно, трей, показ обоев, фон
+    MyPlace.Win/            ← окно, трей, показ обоев, геолокация (WPF)
   tests/
     MyPlace.Core.Tests/     ← автотесты логики
   docs/
