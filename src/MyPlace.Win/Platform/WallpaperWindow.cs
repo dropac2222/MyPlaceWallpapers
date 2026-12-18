@@ -141,7 +141,7 @@ public sealed class WallpaperWindow : Window
     {
         var tcs = new TaskCompletionSource<bool>();
         RoutedEventHandler opened = (_, _) => tcs.TrySetResult(true);
-        ExceptionRoutedEventHandler failed = (_, _) => tcs.TrySetResult(false);
+        EventHandler<ExceptionRoutedEventArgs> failed = (_, _) => tcs.TrySetResult(false);
         layer.Video.MediaOpened += opened;
         layer.Video.MediaFailed += failed;
         try
