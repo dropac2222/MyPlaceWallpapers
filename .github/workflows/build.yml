@@ -1,4 +1,4 @@
-name: Build and test
+name: Build, test and publish
 
 # Запускается автоматически при каждой загрузке изменений в GitHub.
 on:
@@ -6,9 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -23,11 +27,39 @@ jobs:
         run: dotnet build MyPlaceWallpapers.sln -c Release --no-restore
 
       - name: Test
-        run: dotnet test MyPlaceWallpapers.sln -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+        run: dotnet test MyPlaceWallpapers.sln -c Release --no-build
 
-      - name: Save test report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Publish (single-file exe)
+        run: >
+          dotnet publish src/MyPlace.Win/MyPlace.Win.csproj -c Release -r win-x64
+          --self-contained true -o publish
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none
+
+      - name: UI self-test (проверка всех окон)
+        shell: pwsh
+        run: |
+          $p = Start-Process "publish/MyPlaceWallpapers.exe" -ArgumentList "--selftest","$PWD/selftest.log" -PassThru -Wait
+          if (Test-Path selftest.log) { Get-Content selftest.log } else { Write-Host "selftest.log не создан" }
+          Write-Host "Код выхода: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path publish/MyPlaceWallpapers.exe -DestinationPath MyPlaceWallpapers-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: test-results
-          path: "**/test-results.trx"
+          name: MyPlaceWallpapers-win-x64
+          path: MyPlaceWallpapers-win-x64.zip
+
+      - name: Release "latest-build"
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: Свежая сборка
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: "Автоматическая сборка последней версии. Скачайте MyPlaceWallpapers-win-x64.zip, распакуйте и запустите MyPlaceWallpapers.exe."
+          files: MyPlaceWallpapers-win-x64.zip

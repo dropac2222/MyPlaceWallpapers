@@ -15,6 +15,7 @@ public sealed class LibraryData
 ///   settings.json — настройки
 ///   library.json  — населённые пункты и параметры файлов
 ///   media\        — сами фотографии и видео
+///   Addons\       — аддоны (папку с аддоном можно просто положить сюда)
 ///   addons-data\  — данные аддонов
 ///   backups\      — резервные копии
 /// Перенос = копирование этой папки целиком.
@@ -26,6 +27,7 @@ public sealed class DataFolder
     public string SettingsFile => Path.Combine(Root, "settings.json");
     public string LibraryFile => Path.Combine(Root, "library.json");
     public string MediaDir => Path.Combine(Root, "media");
+    public string AddonsDir => Path.Combine(Root, "Addons");
     public string AddonsDataDir => Path.Combine(Root, "addons-data");
     public string BackupsDir => Path.Combine(Root, "backups");
 
@@ -42,6 +44,7 @@ public sealed class DataFolder
     {
         Directory.CreateDirectory(Root);
         Directory.CreateDirectory(MediaDir);
+        Directory.CreateDirectory(AddonsDir);
         Directory.CreateDirectory(AddonsDataDir);
         Directory.CreateDirectory(BackupsDir);
     }

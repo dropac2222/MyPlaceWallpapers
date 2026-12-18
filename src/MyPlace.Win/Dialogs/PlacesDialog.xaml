@@ -1,0 +1,22 @@
+<Window x:Class="MyPlace.Win.Dialogs.PlacesDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Мои населённые пункты" Width="560" Height="460" MinHeight="360"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="14"
+        Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Style="{StaticResource Muted}"
+                   Text="Фотографии привязываются к населённым пунктам. Улицы и точные адреса не используются."/>
+        <ListBox x:Name="PlaceList" Grid.Row="1" Margin="0,14" Background="Transparent" BorderThickness="0"
+                 MouseDoubleClick="Edit_Click"/>
+        <StackPanel Grid.Row="2" Orientation="Horizontal">
+            <Button Content="Добавить" Style="{StaticResource AccentButton}" Click="Add_Click"/>
+            <Button Content="Изменить" Click="Edit_Click"/>
+            <Button Content="Удалить" Style="{StaticResource DangerButton}" Click="Delete_Click"/>
+            <Button Content="Закрыть" IsCancel="True" Margin="24,0,0,0"/>
+        </StackPanel>
+    </Grid>
+</Window>

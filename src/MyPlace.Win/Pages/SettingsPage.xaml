@@ -1,0 +1,98 @@
+<UserControl x:Class="MyPlace.Win.Pages.SettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Foreground="{DynamicResource TextBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="32,28" MaxWidth="900" HorizontalAlignment="Left">
+            <TextBlock Style="{StaticResource PageTitle}" Text="Настройки"/>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Общие"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <TextBlock Text="Тема оформления" VerticalAlignment="Center" Width="190"/>
+                        <ComboBox x:Name="ThemeCombo" Width="180">
+                            <ComboBoxItem Content="Тёмная"/>
+                            <ComboBoxItem Content="Светлая"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <CheckBox x:Name="AutoStartCheck" Content="Запускать вместе с Windows (сразу в фоне, окно не показывается)"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Как часто"/>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="300"/><ColumnDefinition Width="90"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Менять обои каждые" VerticalAlignment="Center" Margin="0,5"/>
+                        <TextBox Grid.Column="1" x:Name="ChangeBox" Margin="0,5"/>
+                        <TextBlock Grid.Column="2" Text="минут" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource Muted}"/>
+                        <TextBlock Grid.Row="1" Text="Проверять местоположение каждые" VerticalAlignment="Center" Margin="0,5"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="LocationBox" Margin="0,5"/>
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="минут (по умолчанию 60)" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource Muted}"/>
+                        <TextBlock Grid.Row="2" Text="Проверять погоду не чаще, чем раз в" VerticalAlignment="Center" Margin="0,5"/>
+                        <TextBox Grid.Row="2" Grid.Column="1" x:Name="WeatherBox" Margin="0,5"/>
+                        <TextBlock Grid.Row="2" Grid.Column="2" Text="часов (по умолчанию 24)" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource Muted}"/>
+                    </Grid>
+                    <CheckBox x:Name="WeatherCheck" Margin="0,10,0,0"
+                              Content="Учитывать погоду (на сервер погоды отправляются только координаты, округлённые до ~1 км)"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Выбор обоев"/>
+                    <CheckBox x:Name="VideoCheck" Content="Показывать видео"/>
+                    <CheckBox x:Name="PhotosOnlyCheck" Content="Только фотографии (режим экономии, если компьютер тормозит)"/>
+                    <CheckBox x:Name="MainsCheck" Content="Видео только при питании от сети (на батарее — фотографии)"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <TextBlock Text="Если подходят и фото, и видео — фото в" VerticalAlignment="Center"/>
+                        <Slider x:Name="PrioritySlider" Minimum="0" Maximum="100" Width="180" Margin="12,0"
+                                VerticalAlignment="Center" TickFrequency="10" IsSnapToTickEnabled="True"
+                                ValueChanged="Priority_Changed"/>
+                        <TextBlock x:Name="PriorityText" VerticalAlignment="Center" Width="50"/>
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,12,0,4"
+                               Text="Строго: файлы с другим значением не показываются совсем (иначе они просто менее приоритетны). Населённый пункт всегда строгий."/>
+                    <CheckBox x:Name="StrictSeasonCheck" Content="Строго по времени года"/>
+                    <CheckBox x:Name="StrictWeatherCheck" Content="Строго по погоде"/>
+                    <CheckBox x:Name="StrictTimeCheck" Content="Строго по времени суток"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Времена года"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,10"
+                               Text="Укажите, с какого числа и месяца начинается каждое время года. Время года важнее погоды."/>
+                    <StackPanel x:Name="SeasonsPanel"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Данные и резервная копия"/>
+                    <TextBlock x:Name="DataPathText" TextWrapping="Wrap"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,12"
+                               Text="Чтобы перенести всё на другой компьютер, закройте программу и скопируйте эту папку целиком в такое же место на новом компьютере."/>
+                    <WrapPanel>
+                        <Button Content="Открыть папку данных" Click="OpenData_Click"/>
+                        <Button x:Name="BackupButton" Content="Создать резервную копию" Click="Backup_Click"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="BackupText" Style="{StaticResource Muted}" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,30">
+                <Button Content="Сохранить настройки" Style="{StaticResource AccentButton}" Click="Save_Click"/>
+                <TextBlock x:Name="SaveText" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -131,6 +131,9 @@ public sealed class AppSettings
     public int WallpaperChangeMinutes { get; set; } = 30;
     public bool WeatherEnabled { get; set; } = true;
 
+    /// <summary>Видео только при питании от сети (на батарее показываются фотографии — экономия заряда).</summary>
+    public bool VideoOnlyOnMains { get; set; } = true;
+
     /// <summary>Вручную выбранный населённый пункт; null — определять автоматически.</summary>
     public Guid? ManualPlaceId { get; set; }
 
