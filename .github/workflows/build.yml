@@ -44,32 +44,6 @@ jobs:
           Write-Host "Код выхода: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
 
-      - name: Contact sheet (снимки окон в журнал)
-        if: always()
-        shell: powershell
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $files = @(Get-ChildItem screenshots -Filter *.png -ErrorAction SilentlyContinue | Sort-Object Name)
-          if ($files.Count -eq 0) { exit 0 }
-          $cw = 440; $ch = 320; $cols = 5
-          $rows = [int][math]::Ceiling($files.Count / $cols)
-          $sheet = New-Object System.Drawing.Bitmap ($cw * $cols), ($ch * $rows)
-          $g = [System.Drawing.Graphics]::FromImage($sheet)
-          $g.Clear([System.Drawing.Color]::Gray)
-          $g.InterpolationMode = 'HighQualityBicubic'
-          $font = New-Object System.Drawing.Font 'Segoe UI', 11
-          for ($i = 0; $i -lt $files.Count; $i++) {
-            $img = [System.Drawing.Image]::FromFile($files[$i].FullName)
-            $x = ($i % $cols) * $cw; $y = [int][math]::Floor($i / $cols) * $ch
-            $k = [math]::Min(($cw - 6) / $img.Width, ($ch - 26) / $img.Height)
-            $g.DrawString($files[$i].BaseName, $font, [System.Drawing.Brushes]::Black, $x, $y)
-            $g.DrawImage($img, $x, $y + 22, [int]($img.Width * $k), [int]($img.Height * $k))
-            $img.Dispose()
-          }
-          $sheet.Save("$PWD/sheet.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/sheet.jpg"))
-          for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Host ("SHEET:" + $b.Substring($i, [math]::Min(4000, $b.Length - $i))) }
-
       - name: Installer (Setup.exe)
         shell: pwsh
         run: |

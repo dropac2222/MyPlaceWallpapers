@@ -9,7 +9,7 @@ namespace MyPlace.Win.Dialogs;
 public class Dialog : Window
 {
     protected readonly StackPanel Body = new() { Margin = new Thickness(24, 20, 24, 8) };
-    protected readonly StackPanel Buttons = new()
+    protected readonly WrapPanel Buttons = new()
     {
         Orientation = Orientation.Horizontal,
         HorizontalAlignment = HorizontalAlignment.Right,
