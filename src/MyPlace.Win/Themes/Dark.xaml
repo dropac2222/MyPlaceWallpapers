@@ -13,4 +13,5 @@
     <SolidColorBrush x:Key="AccentTextBrush" Color="#0E1220"/>
     <SolidColorBrush x:Key="DangerBrush" Color="#F0777F"/>
     <SolidColorBrush x:Key="WarnBrush" Color="#E7B95C"/>
+    <SolidColorBrush x:Key="CardLineBrush" Color="#00000000"/>
 </ResourceDictionary>

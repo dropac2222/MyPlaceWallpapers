@@ -4,17 +4,21 @@ namespace MyPlace.Core.Context;
 
 public static class TimeOfDayCalculator
 {
+    /// <summary>Время суток по выбранному пользователем способу.</summary>
+    public static TimeOfDay Current(DateTimeOffset now, double? latitude, double? longitude, TimeOfDayOptions options) =>
+        options.UseSun && latitude.HasValue && longitude.HasValue
+            ? Get(now, latitude.Value, longitude.Value, options)
+            : ByClock(now, options);
+
     /// <summary>
-    /// Период суток по времени и световому дню в данной точке.
-    /// Утро — от рассвета до конца первой четверти дня; вечер — последняя четверть дня плюс сумерки;
-    /// между ними день; всё остальное ночь. Чем длиннее день, тем длиннее утро и вечер
-    /// (в пределах, заданных в настройках).
+    /// По солнцу. Утро — от рассвета до конца первой четверти дня; вечер — последняя четверть дня плюс сумерки;
+    /// между ними день; всё остальное ночь.
     /// </summary>
     public static TimeOfDay Get(DateTimeOffset now, double latitude, double longitude, TimeOfDayOptions options)
     {
         var info = DaylightCalculator.Calculate(DateOnly.FromDateTime(now.DateTime), latitude, longitude, now.Offset);
         if (!info.HasSunEvents)
-            return ByClock(now); // полярный день или ночь — живём по часам
+            return ByClock(now, options); // полярный день или ночь — живём по часам
 
         var sunrise = info.Sunrise!.Value;
         var sunset = info.Sunset!.Value;
@@ -38,13 +42,16 @@ public static class TimeOfDayCalculator
         return TimeOfDay.Night;
     }
 
-    /// <summary>Запасной вариант без солнца: 6–11 утро, 11–17 день, 17–22 вечер, иначе ночь.</summary>
-    public static TimeOfDay ByClock(DateTimeOffset now)
+    /// <summary>По часам компьютера и интервалам пользователя (по умолчанию 6–11 утро, 11–17 день, 17–22 вечер).</summary>
+    public static TimeOfDay ByClock(DateTimeOffset now, TimeOfDayOptions? options = null)
     {
-        int hour = now.Hour;
-        if (hour >= 6 && hour < 11) return TimeOfDay.Morning;
-        if (hour >= 11 && hour < 17) return TimeOfDay.Day;
-        if (hour >= 17 && hour < 22) return TimeOfDay.Evening;
+        options ??= new TimeOfDayOptions();
+        int minute = now.Hour * 60 + now.Minute;
+        bool In(int from, int to) => new TimeRange { StartMinute = from, EndMinute = to }.Contains(minute);
+
+        if (In(options.MorningStart, options.DayStart)) return TimeOfDay.Morning;
+        if (In(options.DayStart, options.EveningStart)) return TimeOfDay.Day;
+        if (In(options.EveningStart, options.NightStart)) return TimeOfDay.Evening;
         return TimeOfDay.Night;
     }
 }

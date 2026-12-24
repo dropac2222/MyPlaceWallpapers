@@ -1,31 +1,30 @@
 using System;
-using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Imaging;
-using System.Windows.Interop;
 using MyPlace.Core.Models;
+using MyPlace.Core.Services;
+using MyPlace.Win.UI;
 
 namespace MyPlace.Win.Platform;
 
 /// <summary>
-/// Окно с обоями. Внутри два слоя: новый слой плавно проявляется (альфа-прозрачность) поверх старого — crossfade.
-/// Видео проигрывается по кругу без звука.
+/// Окно с обоями. Два слоя: новый плавно проявляется поверх старого (crossfade). Видео идёт по кругу без звука.
 /// </summary>
 public sealed class WallpaperWindow : Window
 {
     private sealed class Layer
     {
-        public readonly Grid Host = new() { Opacity = 0, IsHitTestVisible = false };
-        public readonly Image Image = new() { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
+        public readonly FitPanel Host = new() { Opacity = 0, IsHitTestVisible = false, Background = Brushes.Black };
+        public readonly Image Image = new() { Stretch = Stretch.Fill, Visibility = Visibility.Collapsed };
         public readonly MediaElement Video = new()
         {
             LoadedBehavior = MediaState.Manual,
             UnloadedBehavior = MediaState.Manual,
-            Stretch = Stretch.UniformToFill,
+            Stretch = Stretch.Fill,
             IsMuted = true,
             Volume = 0,
             Visibility = Visibility.Collapsed,
@@ -46,15 +45,18 @@ public sealed class WallpaperWindow : Window
         public void Clear()
         {
             try { Video.Stop(); } catch (InvalidOperationException) { }
+            Video.Close();
             Video.Source = null;
             Image.Source = null;
             Image.Visibility = Visibility.Collapsed;
             Video.Visibility = Visibility.Collapsed;
+            Host.Opacity = 0;
         }
     }
 
     private readonly Layer[] _layers = { new Layer(), new Layer() };
     private int _front = -1;
+    private bool _paused;
 
     public WallpaperWindow()
     {
@@ -77,15 +79,15 @@ public sealed class WallpaperWindow : Window
 
     public IntPtr Handle => new WindowInteropHelper(this).Handle;
 
-    public async Task<bool> ShowContentAsync(string path, MediaKind kind)
+    public async Task<bool> ShowContentAsync(string path, MediaKind kind, DisplayOptions display)
     {
         int next = _front == 0 ? 1 : 0;
         var layer = _layers[next];
         layer.Clear();
 
         bool loaded = kind == MediaKind.Photo
-            ? await LoadPhotoAsync(layer, path)
-            : await LoadVideoAsync(layer, path);
+            ? await LoadPhotoAsync(layer, path, display)
+            : await LoadVideoAsync(layer, path, display);
         if (!loaded)
         {
             layer.Clear();
@@ -95,49 +97,46 @@ public sealed class WallpaperWindow : Window
         Panel.SetZIndex(layer.Host, 2);
         if (_front >= 0) Panel.SetZIndex(_layers[_front].Host, 1);
 
-        await FadeInAsync(layer.Host, _front < 0 ? 500 : 1300);
+        if (display.TransitionMs > 0) await FadeInAsync(layer.Host, display.TransitionMs);
+        else layer.Host.Opacity = 1;
 
-        if (_front >= 0)
-        {
-            _layers[_front].Clear();
-            _layers[_front].Host.Opacity = 0;
-        }
+        if (_front >= 0) _layers[_front].Clear();
         _front = next;
+        if (_paused) SetVideoPaused(true);
         return true;
     }
 
-    private static async Task<bool> LoadPhotoAsync(Layer layer, string path)
+    public void ClearContent()
     {
-        var (screenW, screenH) = DesktopHost.ScreenSize();
-        try
-        {
-            var bitmap = await Task.Run(() =>
-            {
-                // Сначала узнаём размер, чтобы не держать в памяти огромную картинку целиком.
-                var frame = BitmapDecoder.Create(new Uri(path), BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
-                int w = frame.PixelWidth, h = frame.PixelHeight;
-
-                var image = new BitmapImage();
-                image.BeginInit();
-                image.CacheOption = BitmapCacheOption.OnLoad;
-                image.UriSource = new Uri(path);
-                if (w >= h) { if (w > screenW && screenW > 0) image.DecodePixelWidth = screenW; }
-                else { if (h > screenH && screenH > 0) image.DecodePixelHeight = screenH; }
-                image.EndInit();
-                image.Freeze();
-                return image;
-            });
-            layer.Image.Source = bitmap;
-            layer.Image.Visibility = Visibility.Visible;
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        foreach (var layer in _layers) layer.Clear();
+        _front = -1;
     }
 
-    private static async Task<bool> LoadVideoAsync(Layer layer, string path)
+    public void SetVideoPaused(bool paused)
+    {
+        _paused = paused;
+        if (_front < 0 || _layers[_front].Video.Source == null) return;
+        try
+        {
+            if (paused) _layers[_front].Video.Pause();
+            else _layers[_front].Video.Play();
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private static async Task<bool> LoadPhotoAsync(Layer layer, string path, DisplayOptions display)
+    {
+        var (screenW, screenH) = DesktopHost.ScreenSize();
+        var bitmap = await Task.Run(() => Images.Load(path, Math.Max(screenW, 640), Math.Max(screenH, 360),
+            cover: display.Fit != FitMode.Fit));
+        if (bitmap == null) return false;
+        layer.Image.Source = bitmap;
+        layer.Image.Visibility = Visibility.Visible;
+        layer.Host.Set(new Size(bitmap.PixelWidth, bitmap.PixelHeight), display.Fit, display.PosX, display.PosY);
+        return true;
+    }
+
+    private static async Task<bool> LoadVideoAsync(Layer layer, string path, DisplayOptions display)
     {
         var tcs = new TaskCompletionSource<bool>();
         RoutedEventHandler opened = (_, _) => tcs.TrySetResult(true);
@@ -150,7 +149,10 @@ public sealed class WallpaperWindow : Window
             layer.Video.Source = new Uri(path);
             layer.Video.Play();
             var winner = await Task.WhenAny(tcs.Task, Task.Delay(10000));
-            return winner == tcs.Task && tcs.Task.Result;
+            if (winner != tcs.Task || !tcs.Task.Result) return false;
+            layer.Host.Set(new Size(layer.Video.NaturalVideoWidth, layer.Video.NaturalVideoHeight),
+                display.Fit, display.PosX, display.PosY);
+            return true;
         }
         catch (Exception)
         {
@@ -183,7 +185,7 @@ public sealed class WallpaperWindow : Window
     /// <summary>Останавливает видео и закрывает окно.</summary>
     public void Dispose()
     {
-        foreach (var layer in _layers) layer.Clear();
+        ClearContent();
         try { Close(); } catch (InvalidOperationException) { }
     }
 }

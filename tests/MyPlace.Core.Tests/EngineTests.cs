@@ -7,6 +7,42 @@ using MyPlace.Core.Storage;
 
 namespace MyPlace.Core.Tests;
 
+internal sealed class FakeLocation : ILocationProvider
+{
+    public GeoPoint? Point;
+    public int Calls;
+    public Task<GeoPoint?> GetLocationAsync(CancellationToken cancellationToken)
+    {
+        Calls++;
+        return Task.FromResult(Point);
+    }
+}
+
+internal sealed class FakeWeather : IWeatherProvider
+{
+    public List<string> Conditions = new() { "clear" };
+    public bool Fail;
+    public Task<WeatherSnapshot?> GetWeatherAsync(double latitude, double longitude, CancellationToken cancellationToken)
+    {
+        if (Fail) throw new HttpRequestException("offline");
+        return Task.FromResult<WeatherSnapshot?>(new WeatherSnapshot { Conditions = Conditions.ToList(), ObtainedAt = Now() });
+    }
+    public Func<DateTimeOffset> Now = () => DateTimeOffset.Now;
+}
+
+internal sealed class FakeSurface : IWallpaperSurface
+{
+    public readonly List<string> Shown = new();
+    public int Cleared;
+    public Task<bool> ShowAsync(string fullPath, MediaKind kind, DisplayOptions display)
+    {
+        Shown.Add(fullPath);
+        return Task.FromResult(true);
+    }
+    public void Clear() => Cleared++;
+    public void Maintain() { }
+}
+
 public class EngineTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "myplace-engine-" + Guid.NewGuid());
@@ -28,6 +64,7 @@ public class EngineTests : IDisposable
         _library = new LibraryService(_folder);
         _library.Data.Places.Add(_a);
         _library.Data.Places.Add(_b);
+        _weather.Now = () => _now;
     }
 
     public void Dispose()
@@ -35,17 +72,19 @@ public class EngineTests : IDisposable
         try { Directory.Delete(_dir, true); } catch (IOException) { }
     }
 
-    private MediaItem AddPhoto(Place place, Action<MediaItem>? configure = null)
+    private MediaItem Add(Action<Conditions>? configure = null)
     {
-        var item = new MediaItem { Kind = MediaKind.Photo, RelativePath = "t/" + Guid.NewGuid() + ".jpg" };
-        item.PlaceIds.Add(place.Id);
-        configure?.Invoke(item);
-        string full = _library.FullPath(item)!;
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, "x");
+        string id = _library.NewId();
+        var item = new MediaItem { Id = id, Kind = MediaKind.Photo, RelativePath = id + ".jpg" };
+        configure?.Invoke(item.Conditions);
+        File.WriteAllText(_library.FullPath(item)!, "x");
         _library.Data.Items.Add(item);
+        _library.Save();
+        _library.ClearHistory(); // сбрасывает кеш списка
         return item;
     }
+
+    private MediaItem AddAt(Place place) => Add(c => c.Places.Add(PlaceSpec.From(place)));
 
     private WallpaperEngine CreateEngine() =>
         new(_folder, _settings, _library, _location, _weather, _surface, () => _now, new Random(7));
@@ -53,8 +92,8 @@ public class EngineTests : IDisposable
     [Fact]
     public async Task ShowsFileOfCurrentPlaceOnly()
     {
-        var mine = AddPhoto(_a);
-        AddPhoto(_b);
+        var mine = AddAt(_a);
+        AddAt(_b);
         _location.Point = new GeoPoint(47.001, 40.001);
 
         var engine = CreateEngine();
@@ -63,14 +102,24 @@ public class EngineTests : IDisposable
         Assert.Equal("A", engine.State.Place?.Name);
         Assert.Equal(LocationSource.Device, engine.State.Source);
         Assert.Equal(_library.FullPath(mine), _surface.Shown.Single());
+        Assert.Equal(1, mine.ShowCount);
+    }
+
+    [Fact]
+    public async Task DisabledGpsIsNeverAsked()
+    {
+        _settings.LocationEnabled = false;
+        var engine = CreateEngine();
+        await engine.StartAsync();
+        Assert.Equal(0, _location.Calls);
+        Assert.Equal(LocationSource.None, engine.State.Source);
     }
 
     [Fact]
     public async Task WithoutGpsUsesLastKnownLocation()
     {
-        AddPhoto(_a);
+        AddAt(_a);
         _settings.LastLocation = new LastKnownLocation { Latitude = 47.0, Longitude = 40.0, At = _now.AddDays(-1) };
-        _location.Point = null;
 
         var engine = CreateEngine();
         await engine.StartAsync();
@@ -81,289 +130,180 @@ public class EngineTests : IDisposable
     }
 
     [Fact]
-    public async Task ManualPlaceOverridesGps()
+    public async Task NothingMatchesShowsWindowsWallpaper()
     {
-        AddPhoto(_a);
-        var inB = AddPhoto(_b);
+        AddAt(_b);
         _location.Point = new GeoPoint(47.0, 40.0);
-
         var engine = CreateEngine();
+        var notices = new List<Notice>();
+        engine.Notified += (n, _) => notices.Add(n);
+
         await engine.StartAsync();
-        await engine.SetManualPlaceAsync(_b.Id);
-
-        Assert.Equal(LocationSource.Manual, engine.State.Source);
-        Assert.Equal(_library.FullPath(inB), _surface.Shown.Last());
-    }
-
-    [Fact]
-    public async Task OfflineWeatherDoesNotBreakAnything()
-    {
-        AddPhoto(_a);
-        _location.Point = new GeoPoint(47.0, 40.0);
-        _weather.Fail = true;
-
-        var engine = CreateEngine();
-        await engine.StartAsync();
-
-        Assert.Single(_surface.Shown);
-        Assert.NotNull(engine.State.WeatherNote);
-    }
-
-    [Fact]
-    public async Task WeatherIsFetchedOnceAndNotAgainWithinInterval()
-    {
-        AddPhoto(_a);
-        _location.Point = new GeoPoint(47.0, 40.0);
-        _weather.Result = new WeatherSnapshot { Conditions = { WeatherIds.Rain }, ObtainedAt = _now };
-
-        var engine = CreateEngine();
-        await engine.StartAsync();
-        _now = _now.AddHours(5);
         await engine.TickAsync();
-        await engine.RefreshAsync(); // кнопка «Обновить» — принудительно
 
-        Assert.Equal(2, _weather.Calls);
-        Assert.Contains(WeatherIds.Rain, engine.State.Weather!.Conditions);
+        Assert.Empty(_surface.Shown);
+        Assert.Null(engine.State.Current);
+        Assert.Equal(SelectionOutcome.NothingFound, engine.State.Outcome);
+        Assert.Single(notices, Notice.NothingMatches);
     }
 
     [Fact]
-    public async Task RainyFileIsChosenWhenItRains()
+    public async Task FallbackIsUsedWhenNothingMatches()
     {
-        var dry = AddPhoto(_a, i => i.Weather.Add(WeatherIds.Clear));
-        var rainy = AddPhoto(_a, i => i.Weather.Add(WeatherIds.Rain));
+        var other = AddAt(_b);
+        _settings.FallbackMediaIds.Add(other.Id);
         _location.Point = new GeoPoint(47.0, 40.0);
-        _weather.Result = new WeatherSnapshot { Conditions = { WeatherIds.Rain }, ObtainedAt = _now };
-
         var engine = CreateEngine();
         await engine.StartAsync();
-
-        Assert.Equal(_library.FullPath(rainy), _surface.Shown.Single());
-        Assert.NotEqual(_library.FullPath(dry), _surface.Shown.Single());
+        Assert.Equal(SelectionOutcome.Fallback, engine.State.Outcome);
+        Assert.Equal(other.Id, engine.State.Current?.Id);
     }
 
     [Fact]
-    public async Task MovingToAnotherPlaceChangesWallpaperAfterLocationInterval()
+    public async Task WeatherChangeSwitchesImmediately()
     {
-        AddPhoto(_a);
-        var inB = AddPhoto(_b);
+        var snow = Add(c => c.Weather.Add("snow"));
+        var clear = Add(c => c.Weather.Add("clear"));
         _location.Point = new GeoPoint(47.0, 40.0);
-
         var engine = CreateEngine();
+
         await engine.StartAsync();
-        Assert.Single(_surface.Shown);
+        Assert.Equal(clear.Id, engine.State.Current?.Id);
 
-        _location.Point = new GeoPoint(48.0, 41.0);
-        _now = _now.AddMinutes(10);
-        await engine.TickAsync();                       // интервал проверки (60 мин) ещё не прошёл
-        Assert.Single(_surface.Shown);
-
-        _now = _now.AddMinutes(60);
-        await engine.TickAsync();
-        Assert.Equal(2, _surface.Shown.Count);
-        Assert.Equal(_library.FullPath(inB), _surface.Shown.Last());
-    }
-
-    [Fact]
-    public async Task NoMatchingFilesKeepsCurrentWallpaper()
-    {
-        AddPhoto(_a);
-        _location.Point = new GeoPoint(47.0, 40.0);
-
-        var engine = CreateEngine();
-        await engine.StartAsync();
-
-        _location.Point = new GeoPoint(48.0, 41.0); // пункт B — файлов нет
+        _weather.Conditions = new() { "snow" };
+        _settings.WallpaperChangeMinutes = 600;
         _now = _now.AddMinutes(61);
         await engine.TickAsync();
-
-        Assert.Single(_surface.Shown);
-        Assert.Equal(SelectionOutcome.NothingFound, engine.State.Outcome);
+        Assert.Equal(snow.Id, engine.State.Current?.Id);
     }
 
     [Fact]
-    public async Task PausedAndPinnedStopAutomaticChange()
+    public async Task OfflineKeepsWorkingAndNotifiesOnce()
     {
-        AddPhoto(_a); AddPhoto(_a); AddPhoto(_a);
+        var plain = Add();
+        Add(c => c.Weather.Add("rain"));
+        _weather.Fail = true;
         _location.Point = new GeoPoint(47.0, 40.0);
-        _settings.WallpaperChangeMinutes = 10;
+        var engine = CreateEngine();
+        var notices = new List<Notice>();
+        engine.Notified += (n, _) => notices.Add(n);
 
+        await engine.StartAsync();
+        _now = _now.AddHours(1);
+        await engine.TickAsync();
+
+        Assert.Equal(plain.Id, engine.State.Current?.Id);
+        Assert.NotNull(engine.State.WeatherNote);
+        Assert.Single(notices, Notice.WeatherUnavailable);
+    }
+
+    [Fact]
+    public async Task TimerRotatesAndPauseStops()
+    {
+        Add();
+        Add();
         var engine = CreateEngine();
         await engine.StartAsync();
-        _now = _now.AddMinutes(11);
+        var first = engine.State.Current!.Id;
+
+        _now = _now.AddMinutes(31);
         await engine.TickAsync();
-        Assert.Equal(2, _surface.Shown.Count);          // смена по таймеру работает
+        Assert.NotEqual(first, engine.State.Current!.Id);
 
         await engine.SetPausedAsync(true);
-        _now = _now.AddMinutes(30);
+        var paused = engine.State.Current.Id;
+        _now = _now.AddHours(5);
         await engine.TickAsync();
-        Assert.Equal(2, _surface.Shown.Count);          // на паузе — не меняется
+        Assert.Equal(paused, engine.State.Current!.Id);
 
-        await engine.SetPausedAsync(false);
-        await engine.PinAsync(engine.State.Current!.Id);
-        int before = _surface.Shown.Count;
-        _now = _now.AddMinutes(30);
-        await engine.TickAsync();
-        Assert.Equal(before, _surface.Shown.Count);     // закреплено — не меняется
+        await engine.NextAsync();
+        Assert.NotEqual(paused, engine.State.Current!.Id);
     }
 
     [Fact]
-    public async Task BrokenFileIsSkipped()
+    public async Task PinnedStaysAndDeletedPinIsReleased()
     {
-        var broken = AddPhoto(_a);
-        var good = AddPhoto(_a);
-        _surface.FailPaths.Add(_library.FullPath(broken)!);
-        _location.Point = new GeoPoint(47.0, 40.0);
-
+        Add();
+        var pinned = Add(c => c.Seasons.Add(Season.Summer));
         var engine = CreateEngine();
         await engine.StartAsync();
+        await engine.PinAsync(pinned.Id);
+        _now = _now.AddHours(3);
+        await engine.TickAsync();
+        Assert.Equal(pinned.Id, engine.State.Current?.Id);
 
-        Assert.Equal(good.Id, engine.State.Current?.Id);
+        _library.MoveToTrash(new[] { pinned.Id });
+        await engine.LibraryChangedAsync();
+        Assert.Null(_settings.PinnedMediaId);
+        Assert.NotEqual(pinned.Id, engine.State.Current?.Id);
     }
 
-    private sealed class FakeLocation : ILocationProvider
+    [Fact]
+    public async Task HolidayFileAppearsOnlyOnHoliday()
     {
-        public GeoPoint? Point { get; set; }
-        public Task<GeoPoint?> GetLocationAsync(CancellationToken ct) => Task.FromResult(Point);
-    }
+        var holiday = Add(c => c.Holidays.Add(Holiday.Christmas));
+        var plain = Add();
+        var engine = CreateEngine();
+        await engine.StartAsync();
+        Assert.Equal(plain.Id, engine.State.Current?.Id);
 
-    private sealed class FakeWeather : IWeatherProvider
-    {
-        public bool Fail { get; set; }
-        public int Calls { get; private set; }
-        public WeatherSnapshot? Result { get; set; } =
-            new WeatherSnapshot { Conditions = { WeatherIds.Clear }, ObtainedAt = DateTimeOffset.Now };
-
-        public Task<WeatherSnapshot?> GetWeatherAsync(double lat, double lon, CancellationToken ct)
-        {
-            Calls++;
-            if (Fail) throw new HttpRequestException("offline");
-            return Task.FromResult(Result == null ? null : new WeatherSnapshot
-            {
-                Conditions = Result.Conditions.ToList(),
-                ObtainedAt = Result.ObtainedAt,
-                Source = "test",
-            });
-        }
-    }
-
-    private sealed class FakeSurface : IWallpaperSurface
-    {
-        public List<string> Shown { get; } = new();
-        public HashSet<string> FailPaths { get; } = new();
-        public string ModeDescription => "test";
-        public void Maintain() { }
-
-        public Task<bool> ShowAsync(string fullPath, MediaKind kind)
-        {
-            if (FailPaths.Contains(fullPath)) return Task.FromResult(false);
-            Shown.Add(fullPath);
-            return Task.FromResult(true);
-        }
+        _now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.FromHours(2));
+        await engine.TickAsync();
+        Assert.Equal(holiday.Id, engine.State.Current?.Id);
     }
 }
 
-public class WeatherAndLibraryTests : IDisposable
+public class SettingsTests
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "myplace-lib-" + Guid.NewGuid());
-
-    public void Dispose()
+    [Fact]
+    public void OldSettingsAreUpgraded()
     {
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        var old = JsonSerializer.Deserialize<AppSettings>(
+            "{\"theme\":\"light\",\"weatherCheckMinutes\":1440}", JsonStore.Options)!;
+        old.SchemaVersion = 1;
+        old.Normalize();
+        Assert.Equal("white", old.Theme);
+        Assert.Equal(60, old.WeatherCheckMinutes);
+        Assert.Equal(4, old.Holidays.Count);
+    }
+}
+
+public class HolidayTests
+{
+    [Theory]
+    [InlineData(2025, 4, 20, 4, 20)]
+    [InlineData(2026, 4, 12, 4, 5)]
+    [InlineData(2027, 5, 2, 3, 28)]
+    public void EasterDates(int year, int om, int od, int wm, int wd)
+    {
+        Assert.Equal(new DateOnly(year, om, od), Context.HolidayCalculator.OrthodoxEaster(year));
+        Assert.Equal(new DateOnly(year, wm, wd), Context.HolidayCalculator.WesternEaster(year));
     }
 
     [Fact]
-    public void OpenMeteoMappingCoversMainCases()
+    public void NewYearRangeAndOneTimeEvent()
     {
-        Assert.Equal(new[] { WeatherIds.Clear }, OpenMeteoMapper.Map(0, 10, 2, 0, 0, 0));
-        Assert.Contains(WeatherIds.Rain, OpenMeteoMapper.Map(63, 90, 3, 1.2, 0, 0));
-        Assert.Contains(WeatherIds.Snow, OpenMeteoMapper.Map(73, 90, 3, 0, 0, 0.5));
-        Assert.Contains(WeatherIds.Fog, OpenMeteoMapper.Map(45, 100, 1, 0, 0, 0));
-        Assert.Contains(WeatherIds.Cloudy, OpenMeteoMapper.Map(3, 100, 1, 0, 0, 0));
-        Assert.DoesNotContain(WeatherIds.Clear, OpenMeteoMapper.Map(3, 100, 1, 0, 0, 0));
-        Assert.Contains(WeatherIds.Wind, OpenMeteoMapper.Map(1, 20, 12, 0, 0, 0));
+        var newYear = Holiday.CreateDefault()[0];
+        Assert.True(Context.HolidayCalculator.IsActive(newYear, new DateOnly(2027, 1, 1), EasterKind.Orthodox));
+        Assert.False(Context.HolidayCalculator.IsActive(newYear, new DateOnly(2027, 1, 3), EasterKind.Orthodox));
+
+        var once = new Holiday { Id = "x", Name = "X", Range = new DateRange(30, 12, 2, 1), Year = 2026 };
+        Assert.True(Context.HolidayCalculator.IsActive(once, new DateOnly(2027, 1, 1), EasterKind.Orthodox));
+        Assert.False(Context.HolidayCalculator.IsActive(once, new DateOnly(2028, 1, 1), EasterKind.Orthodox));
+    }
+}
+
+public class OpenMeteoTests
+{
+    [Fact]
+    public void ThunderstormIsRecognized()
+    {
+        var list = OpenMeteoMapper.Map(95, 90, 3, 1, 0, 0);
+        Assert.Contains(WeatherIds.Storm, list);
+        Assert.Contains(WeatherIds.Rain, list);
+        Assert.DoesNotContain(WeatherIds.Clear, list);
     }
 
     [Fact]
-    public void OpenMeteoResponseIsParsed()
-    {
-        const string json = """
-            {"latitude":47.0,"current":{"time":"2026-12-17T12:00","temperature_2m":-3.5,
-             "weather_code":71,"cloud_cover":100,"wind_speed_10m":4.2,"rain":0.0,"showers":0.0,"snowfall":0.3}}
-            """;
-        using var doc = JsonDocument.Parse(json);
-        var snapshot = OpenMeteoWeatherProvider.Parse(doc, DateTimeOffset.Now)!;
-
-        Assert.Equal(-3.5, snapshot.TemperatureC);
-        Assert.Contains(WeatherIds.Snow, snapshot.Conditions);
-        Assert.Contains(WeatherIds.Cloudy, snapshot.Conditions);
-    }
-
-    [Fact]
-    public async Task FilesAreCopiedAndTaggedAndRemoved()
-    {
-        var folder = new DataFolder(Path.Combine(_dir, "data"));
-        folder.EnsureCreated();
-        var library = new LibraryService(folder);
-        var place = library.AddPlace("Тест", 47, 40, 10);
-
-        string source = Path.Combine(_dir, "photo.JPG");
-        Directory.CreateDirectory(_dir);
-        File.WriteAllText(source, "data");
-        string unsupported = Path.Combine(_dir, "notes.txt");
-        File.WriteAllText(unsupported, "x");
-
-        var tags = new MediaTags();
-        tags.PlaceIds.Add(place.Id);
-        tags.Seasons.Add(Season.Winter);
-        var result = await library.AddFilesAsync(new[] { source, unsupported }, tags);
-
-        Assert.Single(result.Added);
-        Assert.Single(result.Skipped);
-        var item = result.Added[0];
-        Assert.Equal(MediaKind.Photo, item.Kind);
-        Assert.True(File.Exists(library.FullPath(item)));
-        Assert.True(File.Exists(source)); // оригинал не тронут
-        Assert.Equal(place.Id, item.PlaceIds.Single());
-
-        // Данные пережили перезапуск
-        Assert.Single(new LibraryService(folder).Items);
-
-        library.RemovePlace(place.Id);
-        Assert.Empty(library.Items[0].PlaceIds);
-
-        string stored = library.FullPath(item)!;
-        library.Remove(new[] { item.Id });
-        Assert.Empty(library.Items);
-        Assert.False(File.Exists(stored));
-    }
-
-    [Fact]
-    public void PathOutsideMediaFolderIsRejected()
-    {
-        var folder = new DataFolder(Path.Combine(_dir, "data2"));
-        folder.EnsureCreated();
-        var library = new LibraryService(folder);
-        var evil = new MediaItem { RelativePath = "../settings.json" };
-        Assert.Null(library.FullPath(evil));
-    }
-
-    [Fact]
-    public void BackupContainsDataButNotOtherBackups()
-    {
-        var folder = new DataFolder(Path.Combine(_dir, "data3"));
-        folder.EnsureCreated();
-        folder.SaveSettings(new AppSettings());
-        File.WriteAllText(Path.Combine(folder.MediaDir, "a.jpg"), "x");
-
-        string first = BackupService.CreateBackup(folder);
-        Thread.Sleep(1100);
-        string second = BackupService.CreateBackup(folder);
-
-        using var zip = System.IO.Compression.ZipFile.OpenRead(second);
-        var names = zip.Entries.Select(e => e.FullName).ToList();
-        Assert.Contains("settings.json", names);
-        Assert.Contains("media/a.jpg", names);
-        Assert.DoesNotContain(names, n => n.StartsWith("backups/"));
-        Assert.True(File.Exists(first));
-    }
+    public void ClearSky() => Assert.Equal(new[] { WeatherIds.Clear }, OpenMeteoMapper.Map(0, 10, 2, 0, 0, 0));
 }

@@ -71,6 +71,29 @@ internal static class DesktopHost
     public static bool IsAlive(IntPtr window, IntPtr parent) =>
         window != IntPtr.Zero && parent != IntPtr.Zero && IsWindow(window) && IsWindow(parent) && GetParent(window) == parent;
 
+    public static string? GetSystemWallpaper()
+    {
+        var buffer = new System.Text.StringBuilder(520);
+        return SystemParametersInfoGet(0x0073, (uint)buffer.Capacity, buffer, 0) ? buffer.ToString() : null; // SPI_GETDESKWALLPAPER
+    }
+
+    /// <summary>Способ вписывания для запасного режима (системные обои).</summary>
+    public static void SetFitStyle(MyPlace.Core.Models.FitMode fit)
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", writable: true);
+        key?.SetValue("WallpaperStyle", fit switch
+        {
+            MyPlace.Core.Models.FitMode.Fit => "6",
+            MyPlace.Core.Models.FitMode.Stretch => "2",
+            _ => "10",
+        });
+        key?.SetValue("TileWallpaper", "0");
+    }
+
+    /// <summary>Идёт полноэкранная игра, видео или презентация.</summary>
+    public static bool FullscreenAppActive() =>
+        SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4;
+
     /// <summary>Запасной вариант: обычные обои Windows (только фото, без плавных переходов).</summary>
     public static bool SetSystemWallpaper(string path) =>
         SystemParametersInfo(0x0014, 0, path, 0x01 | 0x02); // SPI_SETDESKWALLPAPER, UPDATEINIFILE | SENDCHANGE

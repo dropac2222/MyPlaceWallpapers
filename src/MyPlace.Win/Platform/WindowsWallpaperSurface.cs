@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Interop;
 using MyPlace.Core.Models;
@@ -7,42 +8,73 @@ using MyPlace.Core.Services;
 namespace MyPlace.Win.Platform;
 
 /// <summary>
-/// Показ обоев в Windows. Основной режим — «живые обои»: окно за значками рабочего стола (фото и видео).
-/// Если встроиться не удалось, работает запасной режим: обычные обои Windows (только фото).
-/// Окно обоев автоматически пересоздаётся, если проводник перезапустился.
+/// Показ обоев в Windows. Основной режим — «живые обои»: окно за значками рабочего стола (фото и видео),
+/// системные обои при этом не меняются. Если встроиться не удалось — обычные обои Windows (только фото).
 /// </summary>
 public sealed class WindowsWallpaperSurface : IWallpaperSurface
 {
     private readonly bool _allowLive;
+    private readonly AppSettings _settings;
     private WallpaperWindow? _window;
     private IntPtr _handle;
     private IntPtr _parent;
-    private string? _lastPath;
-    private MediaKind _lastKind;
+    private (string Path, MediaKind Kind, DisplayOptions Display)? _last;
+    private bool _videoPaused;
 
     public bool IsLive => _window != null;
 
-    public WindowsWallpaperSurface(bool allowLive = true)
+    public WindowsWallpaperSurface(AppSettings settings, bool allowLive = true)
     {
+        _settings = settings;
         _allowLive = allowLive;
         if (allowLive) TryCreateLive();
     }
 
-    public string ModeDescription => IsLive
-        ? "Живые обои: окно за значками рабочего стола (фото и видео)"
-        : "Запасной режим: системные обои Windows, только фото (встроиться за значки рабочего стола не удалось)";
-
-    public async Task<bool> ShowAsync(string fullPath, MediaKind kind)
+    public async Task<bool> ShowAsync(string fullPath, MediaKind kind, DisplayOptions display)
     {
-        _lastPath = fullPath;
-        _lastKind = kind;
-
         if (_window != null)
-            return await _window.ShowContentAsync(fullPath, kind);
+        {
+            _window.Show();
+            bool ok = await _window.ShowContentAsync(fullPath, kind, display);
+            if (ok) _last = (fullPath, kind, display);
+            else if (_last == null) _window.Hide();
+            return ok;
+        }
 
         if (kind == MediaKind.Video) return false;
-        return DesktopHost.SetSystemWallpaper(fullPath);
+        _settings.OriginalWallpaper ??= DesktopHost.GetSystemWallpaper();
+        DesktopHost.SetFitStyle(display.Fit);
+        bool set = DesktopHost.SetSystemWallpaper(fullPath);
+        if (set) _last = (fullPath, kind, display);
+        return set;
     }
+
+    public void Clear()
+    {
+        _last = null;
+        if (_window != null)
+        {
+            _window.ClearContent();
+            _window.Hide();
+        }
+        else RestoreSystemWallpaper();
+    }
+
+    /// <summary>Возвращает обои, которые были до запуска программы (нужно только в запасном режиме).</summary>
+    public void RestoreSystemWallpaper()
+    {
+        if (_settings.OriginalWallpaper is { Length: > 0 } original && File.Exists(original))
+            DesktopHost.SetSystemWallpaper(original);
+    }
+
+    public void SetVideoPaused(bool paused)
+    {
+        if (_videoPaused == paused) return;
+        _videoPaused = paused;
+        _window?.SetVideoPaused(paused);
+    }
+
+    public bool ShowingVideo => _window != null && _last?.Kind == MediaKind.Video;
 
     public void Maintain()
     {
@@ -51,8 +83,7 @@ public sealed class WindowsWallpaperSurface : IWallpaperSurface
         if (_window == null)
         {
             // Например, при автозапуске рабочий стол мог быть ещё не готов — пробуем снова.
-            if (TryCreateLive() && _lastPath != null)
-                _ = _window!.ShowContentAsync(_lastPath, _lastKind);
+            if (TryCreateLive()) Reshow();
             return;
         }
 
@@ -60,12 +91,17 @@ public sealed class WindowsWallpaperSurface : IWallpaperSurface
         {
             // Проводник перезапускался и унёс окно обоев с собой — создаём заново.
             CloseWindow();
-            if (TryCreateLive() && _lastPath != null)
-                _ = _window!.ShowContentAsync(_lastPath, _lastKind);
+            if (TryCreateLive()) Reshow();
             return;
         }
 
-        DesktopHost.Reposition(_handle, _parent); // на случай смены разрешения экрана
+        if (_last != null) DesktopHost.Reposition(_handle, _parent); // на случай смены разрешения экрана
+    }
+
+    private void Reshow()
+    {
+        if (_last is { } last) _ = _window!.ShowContentAsync(last.Path, last.Kind, last.Display);
+        else _window!.Hide();
     }
 
     public void Dispose() => CloseWindow();
@@ -87,6 +123,7 @@ public sealed class WindowsWallpaperSurface : IWallpaperSurface
             _window = window;
             _handle = handle;
             _parent = parent;
+            if (_last == null) window.Hide(); // пока показывать нечего — не закрываем обои Windows чёрным
             return true;
         }
         catch (Exception)

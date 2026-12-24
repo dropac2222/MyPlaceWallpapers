@@ -4,7 +4,7 @@ using MyPlace.Core.Models;
 
 namespace MyPlace.Core.Services;
 
-/// <summary>Переводит данные погоды в наши условия (ясно, облачно, дождь, снег, туман, ветер).</summary>
+/// <summary>Переводит данные погоды в наши условия (ясно, облачно, дождь, снег, туман, ветер, гроза).</summary>
 public static class OpenMeteoMapper
 {
     public static List<string> Map(int? code, double? cloudCover, double? windMs,
@@ -15,6 +15,7 @@ public static class OpenMeteoMapper
         bool rainy = (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || (c >= 95 && c <= 99)
                      || (rain ?? 0) > 0 || (showers ?? 0) > 0;
         bool fog = c == 45 || c == 48;
+        bool storm = c >= 95 && c <= 99;
         bool cloudy = (cloudCover ?? 0) >= 60 || c == 3;
         bool wind = (windMs ?? 0) >= 8;
 
@@ -24,6 +25,7 @@ public static class OpenMeteoMapper
         if (fog) result.Add(WeatherIds.Fog);
         if (cloudy) result.Add(WeatherIds.Cloudy);
         if (wind) result.Add(WeatherIds.Wind);
+        if (storm) result.Add(WeatherIds.Storm);
         if (!rainy && !snow && !fog && !cloudy) result.Add(WeatherIds.Clear);
         return result;
     }
@@ -41,7 +43,7 @@ public sealed class OpenMeteoWeatherProvider : IWeatherProvider
     {
         _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         if (!_http.DefaultRequestHeaders.UserAgent.Any())
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyPlaceWallpapers/0.1");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("MyPlaceWallpapers/0.1.1");
     }
 
     public async Task<WeatherSnapshot?> GetWeatherAsync(double latitude, double longitude, CancellationToken cancellationToken)

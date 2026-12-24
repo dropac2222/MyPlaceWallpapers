@@ -2,56 +2,65 @@ using MyPlace.Core.Models;
 
 namespace MyPlace.Core.Storage;
 
-/// <summary>Содержимое library.json: места и описание файлов (сами файлы лежат в папке media).</summary>
-public sealed class LibraryData
-{
-    public int SchemaVersion { get; set; } = 1;
-    public List<Place> Places { get; set; } = new();
-    public List<MediaItem> Items { get; set; } = new();
-}
-
 /// <summary>
 /// Папка данных пользователя. Всё, что нужно для переноса на другой компьютер, лежит внутри неё:
 ///   settings.json — настройки
-///   library.json  — населённые пункты и параметры файлов
+///   library.json  — населённые пункты, коллекции и параметры файлов
 ///   media\        — сами фотографии и видео
-///   Addons\       — аддоны (папку с аддоном можно просто положить сюда)
-///   addons-data\  — данные аддонов
+///   Packs\        — MPW Packs (обычные папки с файлами и .Text)
+///   Addons\       — дополнения
+///   addons-data\  — настройки дополнений
 ///   backups\      — резервные копии
-/// Перенос = копирование этой папки целиком.
 /// </summary>
 public sealed class DataFolder
 {
+    public const string MarkerName = ".mpw-data";
+
     public string Root { get; }
 
     public string SettingsFile => Path.Combine(Root, "settings.json");
     public string LibraryFile => Path.Combine(Root, "library.json");
     public string MediaDir => Path.Combine(Root, "media");
+    public string PacksDir => Path.Combine(Root, "Packs");
     public string AddonsDir => Path.Combine(Root, "Addons");
     public string AddonsDataDir => Path.Combine(Root, "addons-data");
     public string BackupsDir => Path.Combine(Root, "backups");
+    public string LogFile => Path.Combine(Root, "crash.log");
+    public string NoteFile => Path.Combine(Root, "READ ME - MyPlace Wallpapers.txt");
 
     public DataFolder(string root)
     {
         Root = Path.GetFullPath(root);
     }
 
-    /// <summary>Папка по умолчанию: «Документы\MyPlaceWallpapers» — её легко найти и скопировать.</summary>
-    public static string DefaultRoot() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MyPlaceWallpapers");
-
     public void EnsureCreated()
     {
-        Directory.CreateDirectory(Root);
-        Directory.CreateDirectory(MediaDir);
-        Directory.CreateDirectory(AddonsDir);
-        Directory.CreateDirectory(AddonsDataDir);
-        Directory.CreateDirectory(BackupsDir);
+        foreach (var dir in new[] { Root, MediaDir, PacksDir, AddonsDir, AddonsDataDir, BackupsDir })
+            Directory.CreateDirectory(dir);
+
+        var marker = Path.Combine(Root, MarkerName);
+        if (!File.Exists(marker)) File.WriteAllText(marker, "MyPlace Wallpapers data folder\n");
+        if (!File.Exists(NoteFile))
+            File.WriteAllText(NoteFile,
+                "Здесь хранится ваша коллекция MyPlace Wallpapers. Не удаляйте эту папку, если она вам нужна.\r\n" +
+                "Тут зберігається ваша колекція MyPlace Wallpapers. Не видаляйте цю теку, якщо вона вам потрібна.\r\n" +
+                "Your MyPlace Wallpapers collection lives here. Do not delete this folder if you need it.\r\n");
     }
 
-    public AppSettings LoadSettings() => JsonStore.LoadOrCreate<AppSettings>(SettingsFile);
-    public void SaveSettings(AppSettings settings) => JsonStore.SaveAtomic(SettingsFile, settings);
+    public AppSettings LoadSettings()
+    {
+        bool existed = File.Exists(SettingsFile);
+        var settings = JsonStore.LoadOrCreate<AppSettings>(SettingsFile);
+        if (existed && !SettingsHasSchema()) settings.SchemaVersion = 1;
+        settings.Normalize();
+        return settings;
+    }
 
-    public LibraryData LoadLibrary() => JsonStore.LoadOrCreate<LibraryData>(LibraryFile);
-    public void SaveLibrary(LibraryData library) => JsonStore.SaveAtomic(LibraryFile, library);
+    private bool SettingsHasSchema()
+    {
+        try { return File.ReadAllText(SettingsFile).Contains("\"schemaVersion\""); }
+        catch (IOException) { return true; }
+    }
+
+    public void SaveSettings(AppSettings settings) => JsonStore.SaveAtomic(SettingsFile, settings);
 }

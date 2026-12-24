@@ -4,7 +4,10 @@ namespace MyPlace.Core.Services;
 
 public readonly record struct GeoPoint(double Latitude, double Longitude);
 
-/// <summary>Источник координат (в Windows — службы геолокации системы). Возвращает null, если определить не удалось.</summary>
+/// <summary>Как показать файл.</summary>
+public readonly record struct DisplayOptions(FitMode Fit, double PosX, double PosY, int TransitionMs);
+
+/// <summary>Источник координат (в Windows — службы геолокации). Возвращает null, если определить не удалось.</summary>
 public interface ILocationProvider
 {
     Task<GeoPoint?> GetLocationAsync(CancellationToken cancellationToken);
@@ -19,12 +22,18 @@ public interface IWeatherProvider
 /// <summary>Куда выводятся обои (в Windows — окно за значками рабочего стола).</summary>
 public interface IWallpaperSurface
 {
-    /// <summary>Человекочитаемое описание режима работы (показывается в интерфейсе).</summary>
-    string ModeDescription { get; }
-
     /// <summary>Показывает файл. Возвращает false, если открыть его не удалось.</summary>
-    Task<bool> ShowAsync(string fullPath, MediaKind kind);
+    Task<bool> ShowAsync(string fullPath, MediaKind kind, DisplayOptions display);
 
-    /// <summary>Вызывается периодически: поверхность может проверить, что она не «отвалилась» (например после перезапуска проводника).</summary>
+    /// <summary>Убирает свои обои: становятся видны обычные обои Windows.</summary>
+    void Clear();
+
+    /// <summary>Вызывается периодически: проверка, что окно обоев не «отвалилось».</summary>
     void Maintain();
+}
+
+/// <summary>События от дополнений (названия, которые можно использовать как «праздники»).</summary>
+public interface IEventSource
+{
+    Task<IReadOnlyCollection<string>> GetEventsAsync(DateTimeOffset now, CancellationToken cancellationToken);
 }

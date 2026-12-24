@@ -1,4 +1,5 @@
 using MyPlace.Core.Context;
+using MyPlace.Core.Localization;
 using MyPlace.Core.Models;
 using MyPlace.Core.Selection;
 using MyPlace.Core.Services;
@@ -7,6 +8,9 @@ using MyPlace.Core.Storage;
 namespace MyPlace.Core.Engine;
 
 public enum LocationSource { None, Device, LastKnown, Manual }
+
+/// <summary>Виды уведомлений (каждый можно отключить).</summary>
+public enum Notice { WallpaperChanged, WeatherUnavailable, LocationUnavailable, UnsupportedFile, NothingMatches, AddonFailed }
 
 /// <summary>Что сейчас известно программе. Интерфейс только читает это состояние.</summary>
 public sealed class EngineState
@@ -19,6 +23,8 @@ public sealed class EngineState
     public Season Season { get; set; }
     public TimeOfDay TimeOfDay { get; set; }
     public WeatherSnapshot? Weather { get; set; }
+    /// <summary>Праздники, действующие сегодня (названия для показа).</summary>
+    public List<string> Holidays { get; set; } = new();
 
     public MediaItem? Current { get; set; }
     public SelectionOutcome? Outcome { get; set; }
@@ -29,22 +35,18 @@ public sealed class EngineState
     public DateTimeOffset? LastWeatherCheck { get; set; }
     public DateTimeOffset? LastWallpaperChange { get; set; }
 
-    /// <summary>Пояснения для пользователя (null — всё в порядке).</summary>
     public string? LocationNote { get; set; }
     public string? WeatherNote { get; set; }
     public string? WallpaperNote { get; set; }
 }
 
 /// <summary>
-/// Главный «мозг» программы: раз в 30 секунд (и после пробуждения компьютера) вызывается TickAsync,
-/// который по МЕТКАМ ВРЕМЕНИ решает, пора ли проверять местоположение, погоду и менять обои.
-/// Поэтому после сна компьютера ничего не перепроверяется, пока не пройдёт заданный интервал.
-/// Все методы выполняются по очереди (не одновременно).
+/// Главный «мозг»: раз в 30 секунд (и после пробуждения) вызывается TickAsync, который по меткам времени
+/// решает, пора ли проверять местоположение, погоду и менять обои. Методы выполняются по очереди.
 /// </summary>
 public sealed class WallpaperEngine
 {
     private static readonly TimeSpan WeatherRetryAfterFailure = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan WeatherMaxAge = TimeSpan.FromHours(48);
     private const double WeatherRefetchDistanceKm = 15;
 
     private readonly DataFolder _folder;
@@ -55,22 +57,27 @@ public sealed class WallpaperEngine
     private readonly Random _random;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    private bool _placeKnown;
-    private Guid? _lastPlaceId;
     private DateTimeOffset _lastWeatherAttempt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastEventsCheck = DateTimeOffset.MinValue;
+    private IReadOnlyCollection<string> _events = Array.Empty<string>();
+    private string _shownSignature = "";
+    private string _shownPath = "";
+    private DisplayOptions _shownDisplay;
+    private DateTimeOffset? _shownSince;
+    private bool _nothingNotified, _weatherNotified, _locationNotified;
 
     public AppSettings Settings { get; }
     public LibraryService Library { get; }
     public EngineState State { get; } = new();
-    public IWallpaperSurface Surface => _surface;
 
     /// <summary>Разрешено ли сейчас видео (например, запрет при работе от батареи). Задаёт приложение.</summary>
     public Func<bool> VideoAllowedNow { get; set; } = () => true;
 
-    /// <summary>Активные события от аддонов (обычно пусто).</summary>
-    public IReadOnlyCollection<string> ActiveTags { get; set; } = Array.Empty<string>();
+    /// <summary>События дополнений.</summary>
+    public IEventSource? Events { get; set; }
 
     public event Action? StateChanged;
+    public event Action<Notice, string>? Notified;
 
     public WallpaperEngine(
         DataFolder folder, AppSettings settings, LibraryService library,
@@ -85,18 +92,16 @@ public sealed class WallpaperEngine
         _surface = surface;
         _now = now ?? (() => DateTimeOffset.Now);
         _random = random ?? new Random();
+        Library.Holidays = () => Settings.Holidays;
         State.Weather = settings.LastWeather;
         State.LastWeatherCheck = settings.LastWeather?.ObtainedAt;
     }
 
     // ---------- Действия, которые вызывает приложение ----------
 
-    /// <summary>Первый запуск: определяем место, погоду, время и показываем обои.</summary>
     public Task StartAsync() => RunLockedAsync(async () =>
     {
-        await UpdateLocationAsync();
-        await UpdateWeatherAsync(false);
-        UpdateClock();
+        await UpdateEverythingAsync(false);
         await ApplyAutoAsync();
     });
 
@@ -107,18 +112,17 @@ public sealed class WallpaperEngine
         try
         {
             var now = _now();
-            if (State.LastLocationCheck == null ||
-                now - State.LastLocationCheck.Value >= Minutes(Settings.LocationCheckMinutes))
+            if (State.LastLocationCheck == null || now - State.LastLocationCheck.Value >= Minutes(Settings.LocationCheckMinutes))
                 await UpdateLocationAsync();
-
             await UpdateWeatherAsync(false);
+            await UpdateEventsAsync(false);
             UpdateClock();
             _surface.Maintain();
             await ApplyAutoAsync();
         }
         catch (Exception ex)
         {
-            State.WallpaperNote = "Ошибка при проверке: " + ex.Message;
+            State.WallpaperNote = L.F("Ошибка при проверке: {0}", ex.Message);
         }
         finally
         {
@@ -130,9 +134,7 @@ public sealed class WallpaperEngine
     /// <summary>Кнопка «Обновить»: принудительно проверяет местоположение и погоду.</summary>
     public Task RefreshAsync() => RunLockedAsync(async () =>
     {
-        await UpdateLocationAsync();
-        await UpdateWeatherAsync(true);
-        UpdateClock();
+        await UpdateEverythingAsync(true);
         await ApplyAutoAsync();
     });
 
@@ -142,26 +144,43 @@ public sealed class WallpaperEngine
         Settings.PinnedMediaId = null;
         SaveSettings();
         UpdateClock();
-        await SelectAndShowAsync(excludeCurrent: true);
+
+        var context = BuildContext();
+        var options = EffectiveOptions();
+        var matching = WallpaperSelector.Matching(Library.Items, context, options);
+        var source = matching.Count > 0 ? matching : FallbackPool(options);
+        var others = source.Where(i => i.Id != State.Current?.Id).ToList();
+        if (others.Count == 0 && source.Count > 0 && State.Current != null)
+        {
+            State.WallpaperNote = L.T("Других подходящих файлов сейчас нет.");
+            return;
+        }
+        if (source.Count == 0)
+        {
+            ShowNothing();
+            return;
+        }
+        var pool = matching.Count > 0 ? WallpaperSelector.TopTier(others, options) : others;
+        await ShowFromAsync(pool, options, matching.Count > 0 ? SelectionOutcome.Matched : SelectionOutcome.Fallback, context);
     });
 
     /// <summary>Закрепить файл (id) или открепить (null).</summary>
-    public Task PinAsync(Guid? id) => RunLockedAsync(async () =>
+    public Task PinAsync(string? id) => RunLockedAsync(async () =>
     {
         Settings.PinnedMediaId = id;
         SaveSettings();
-        if (id.HasValue)
-        {
-            var item = Library.Find(id.Value);
-            if (item != null) await TryShowAsync(item);
-        }
+        UpdateClock();
+        await ApplyAutoAsync();
     });
 
-    public Task SetPausedAsync(bool paused) => RunLockedAsync(() =>
+    /// <summary>Показать конкретный файл прямо сейчас (из библиотеки или истории). Он будет закреплён.</summary>
+    public Task ShowNowAsync(string id) => PinAsync(id);
+
+    public Task SetPausedAsync(bool paused) => RunLockedAsync(async () =>
     {
         Settings.AutoChangePaused = paused;
         SaveSettings();
-        return Task.CompletedTask;
+        if (!paused) await ApplyAutoAsync();
     });
 
     /// <summary>Выбрать населённый пункт вручную (null — определять автоматически).</summary>
@@ -179,18 +198,74 @@ public sealed class WallpaperEngine
     public Task SettingsChangedAsync() => RunLockedAsync(async () =>
     {
         SaveSettings();
+        await UpdateLocationAsync();
+        await UpdateWeatherAsync(false);
         UpdateClock();
         await ApplyAutoAsync();
     });
 
-    /// <summary>Библиотека изменена (добавлены, удалены или отредактированы файлы).</summary>
+    /// <summary>Библиотека изменена.</summary>
     public Task LibraryChangedAsync() => RunLockedAsync(async () =>
     {
-        if (State.Current != null && Library.Find(State.Current.Id) == null)
-            State.Current = null; // файл удалили — нужно подобрать другой
+        State.Place = State.Latitude is double lat && State.Longitude is double lon
+            ? PlaceResolver.Find(Library.Places, lat, lon)
+            : null;
+        if (Settings.ManualPlaceId is Guid manual) State.Place = Library.FindPlace(manual) ?? State.Place;
         UpdateClock();
         await ApplyAutoAsync();
     });
+
+    /// <summary>Сообщить о файле неподдерживаемого формата.</summary>
+    public void ReportUnsupported(IReadOnlyCollection<string> files)
+    {
+        if (files.Count == 0) return;
+        Notified?.Invoke(Notice.UnsupportedFile,
+            L.F("Формат не поддерживается: {0}", string.Join(", ", files.Take(3).Select(Path.GetFileName))));
+    }
+
+    public void ReportAddonFailure(string message) => Notified?.Invoke(Notice.AddonFailed, message);
+
+    /// <summary>Перед выходом: досчитать время показа.</summary>
+    public void Flush()
+    {
+        try { AccountShownTime(); }
+        catch (Exception) { }
+    }
+
+    public WallpaperContext BuildContext()
+    {
+        var now = _now();
+        var weather = State.Weather;
+        var maxAge = TimeSpan.FromMinutes(Math.Max(180, Settings.WeatherCheckMinutes * 2));
+        IReadOnlyCollection<string> conditions =
+            Settings.WeatherEnabled && weather != null && now - weather.ObtainedAt <= maxAge
+                ? weather.Conditions
+                : Array.Empty<string>();
+
+        var date = DateOnly.FromDateTime(now.DateTime);
+        var holidays = HolidayCalculator.Active(date, Settings.Holidays, Settings.Easter);
+        holidays.AddRange(_events);
+
+        return new WallpaperContext
+        {
+            Now = now,
+            CurrentPlace = State.Place,
+            Latitude = State.Latitude,
+            Longitude = State.Longitude,
+            UserPlaces = Library.Places,
+            Season = State.Season,
+            TimeOfDay = State.TimeOfDay,
+            Weather = conditions,
+            Holidays = holidays,
+        };
+    }
+
+    public SelectionOptions EffectiveOptions()
+    {
+        var options = Settings.Selection.Clone();
+        options.PhotosOnly |= !VideoAllowedNow();
+        return options;
+    }
 
     // ---------- Внутренняя кухня ----------
 
@@ -203,7 +278,7 @@ public sealed class WallpaperEngine
         }
         catch (Exception ex)
         {
-            State.WallpaperNote = "Ошибка: " + ex.Message;
+            State.WallpaperNote = L.F("Ошибка: {0}", ex.Message);
         }
         finally
         {
@@ -215,7 +290,7 @@ public sealed class WallpaperEngine
     private void Raise()
     {
         State.Paused = Settings.AutoChangePaused;
-        State.Pinned = Settings.PinnedMediaId.HasValue;
+        State.Pinned = Settings.PinnedMediaId != null;
         StateChanged?.Invoke();
     }
 
@@ -228,13 +303,37 @@ public sealed class WallpaperEngine
         catch (UnauthorizedAccessException) { }
     }
 
+    private async Task UpdateEverythingAsync(bool force)
+    {
+        await UpdateLocationAsync();
+        await UpdateWeatherAsync(force);
+        await UpdateEventsAsync(force);
+        UpdateClock();
+    }
+
+    private async Task UpdateEventsAsync(bool force)
+    {
+        if (Events == null) return;
+        var now = _now();
+        if (!force && now - _lastEventsCheck < TimeSpan.FromMinutes(30) && now.Date == _lastEventsCheck.Date) return;
+        _lastEventsCheck = now;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            _events = await Events.GetEventsAsync(now, cts.Token);
+        }
+        catch (Exception)
+        {
+            _events = Array.Empty<string>(); // сбой дополнения не мешает программе
+        }
+    }
+
     private async Task UpdateLocationAsync()
     {
         var now = _now();
         State.LastLocationCheck = now;
         State.LocationNote = null;
 
-        // 1. Выбранный вручную пункт
         if (Settings.ManualPlaceId is Guid manualId)
         {
             var manual = Library.FindPlace(manualId);
@@ -250,39 +349,52 @@ public sealed class WallpaperEngine
             SaveSettings();
         }
 
-        // 2. Служба геолокации
         GeoPoint? point = null;
-        try
+        if (Settings.LocationEnabled)
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            point = await _location.GetLocationAsync(cts.Token);
-        }
-        catch (Exception)
-        {
-            // нет разрешения / нет GPS — используем последнее известное
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                point = await _location.GetLocationAsync(cts.Token);
+            }
+            catch (Exception)
+            {
+                // нет разрешения / нет GPS — используем последнее известное
+            }
         }
 
         if (point != null)
         {
+            // Точный адрес не нужен: храним с точностью около километра.
             Settings.LastLocation = new LastKnownLocation
             {
-                Latitude = point.Value.Latitude,
-                Longitude = point.Value.Longitude,
+                Latitude = Math.Round(point.Value.Latitude, 2),
+                Longitude = Math.Round(point.Value.Longitude, 2),
                 At = now,
             };
             SaveSettings();
             State.Source = LocationSource.Device;
+            _locationNotified = false;
         }
         else if (Settings.LastLocation != null)
         {
             State.Source = LocationSource.LastKnown;
-            State.LocationNote = "Геолокация недоступна — используется последнее известное местоположение от " +
-                                 Settings.LastLocation.At.LocalDateTime.ToString("dd.MM HH:mm") + ".";
+            State.LocationNote = L.F(
+                Settings.LocationEnabled
+                    ? "Геолокация недоступна — используется последнее известное местоположение от {0}."
+                    : "Геолокация отключена — используется последнее известное местоположение от {0}.",
+                Settings.LastLocation.At.LocalDateTime.ToString("dd.MM HH:mm"));
         }
         else
         {
             State.Source = LocationSource.None;
-            State.LocationNote = "Местоположение неизвестно. Включите службы геолокации Windows или выберите пункт вручную.";
+            State.LocationNote = L.T("Местоположение неизвестно. Включите службы геолокации Windows или выберите пункт вручную.");
+        }
+
+        if (Settings.LocationEnabled && point == null && !_locationNotified)
+        {
+            _locationNotified = true;
+            Notified?.Invoke(Notice.LocationUnavailable, L.T("Местоположение недоступно."));
         }
 
         var last = Settings.LastLocation;
@@ -297,12 +409,12 @@ public sealed class WallpaperEngine
 
         if (!Settings.WeatherEnabled)
         {
-            State.WeatherNote = "Погода отключена в настройках.";
+            State.WeatherNote = L.T("Погода отключена в настройках.");
             return;
         }
         if (State.Latitude is not double lat || State.Longitude is not double lon)
         {
-            State.WeatherNote = "Местоположение неизвестно — погода не запрашивалась.";
+            State.WeatherNote = L.T("Местоположение неизвестно — погода не запрашивалась.");
             return;
         }
 
@@ -321,7 +433,7 @@ public sealed class WallpaperEngine
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var fresh = await _weather.GetWeatherAsync(lat, lon, cts.Token);
-            if (fresh == null) throw new InvalidOperationException("пустой ответ");
+            if (fresh == null) throw new InvalidOperationException("empty");
 
             fresh.Latitude = lat;
             fresh.Longitude = lon;
@@ -330,58 +442,67 @@ public sealed class WallpaperEngine
             State.Weather = fresh;
             State.LastWeatherCheck = now;
             State.WeatherNote = null;
+            _weatherNotified = false;
         }
         catch (Exception)
         {
             State.WeatherNote = cached == null
-                ? "Нет связи — погода неизвестна. Обои подбираются по сезону и времени суток."
-                : "Нет связи — используется сохранённая погода от " + cached.ObtainedAt.LocalDateTime.ToString("dd.MM HH:mm") + ".";
+                ? L.T("Нет связи — погода неизвестна. Файлы с условием погоды пока не показываются.")
+                : L.F("Нет связи — последняя погода получена {0}.", cached.ObtainedAt.LocalDateTime.ToString("dd.MM HH:mm"));
+            if (!_weatherNotified)
+            {
+                _weatherNotified = true;
+                Notified?.Invoke(Notice.WeatherUnavailable, L.T("Погода недоступна."));
+            }
         }
     }
 
     private void UpdateClock()
     {
         var now = _now();
-        try
-        {
-            State.Season = SeasonCalculator.GetSeason(DateOnly.FromDateTime(now.DateTime), Settings.Seasons);
-        }
-        catch (ArgumentException)
-        {
-            State.Season = SeasonCalculator.GetSeason(DateOnly.FromDateTime(now.DateTime), new SeasonSettings());
-        }
+        var date = DateOnly.FromDateTime(now.DateTime);
+        try { State.Season = SeasonCalculator.GetSeason(date, Settings.Seasons); }
+        catch (ArgumentException) { State.Season = SeasonCalculator.GetSeason(date, new SeasonSettings()); }
 
-        State.TimeOfDay = State.Latitude is double lat && State.Longitude is double lon
-            ? TimeOfDayCalculator.Get(now, lat, lon, Settings.TimeOfDayRules)
-            : TimeOfDayCalculator.ByClock(now);
+        State.TimeOfDay = TimeOfDayCalculator.Current(now, State.Latitude, State.Longitude, Settings.TimeOfDayRules);
+        State.Holidays = Settings.Holidays
+            .Where(h => HolidayCalculator.IsActive(h, date, Settings.Easter))
+            .Select(Names.HolidayName)
+            .Concat(_events)
+            .ToList();
     }
 
-    private WallpaperContext BuildContext()
-    {
-        var weather = State.Weather;
-        IReadOnlyCollection<string> conditions =
-            weather != null && _now() - weather.ObtainedAt <= WeatherMaxAge
-                ? weather.Conditions
-                : Array.Empty<string>();
+    private static string Signature(WallpaperContext c) =>
+        c.CurrentPlace?.Id + "|" + c.Season + "|" + c.TimeOfDay + "|" +
+        string.Join(",", c.Weather.OrderBy(w => w)) + "|" + string.Join(",", c.Holidays.OrderBy(h => h));
 
-        return new WallpaperContext(State.Place?.Id, State.Season, State.TimeOfDay, conditions, ActiveTags);
-    }
+    private List<MediaItem> FallbackPool(SelectionOptions options) =>
+        Library.Items.Where(i => Settings.FallbackMediaIds.Contains(i.Id) && WallpaperSelector.Usable(i, options)).ToList();
+
+    private DisplayOptions DisplayFor(MediaItem item) => new(
+        item.Fit ?? Settings.Fit,
+        item.PosX ?? Settings.PosX,
+        item.PosY ?? Settings.PosY,
+        Settings.Crossfade ? 1300 : 0);
 
     /// <summary>Решает, нужно ли сейчас менять обои, и меняет.</summary>
     private async Task ApplyAutoAsync()
     {
         var now = _now();
-        bool placeChanged = _placeKnown && State.Place?.Id != _lastPlaceId;
-        _lastPlaceId = State.Place?.Id;
-        _placeKnown = true;
+        var context = BuildContext();
+        var options = EffectiveOptions();
+
+        if (State.Current != null) State.Current = Library.Find(State.Current.Id); // мог быть перечитан или удалён
+        var current = State.Current;
 
         // Закреплённые обои — никакой автоматической смены.
-        if (Settings.PinnedMediaId is Guid pinId)
+        if (Settings.PinnedMediaId is string pinId)
         {
             var pinned = Library.Find(pinId);
-            if (pinned != null)
+            if (pinned != null && !pinned.IsDeleted)
             {
-                if (State.Current?.Id != pinId) await TryShowAsync(pinned);
+                if (current?.Id != pinId || NeedsRedisplay(pinned))
+                    await TryShowAsync(pinned, context);
                 return;
             }
             Settings.PinnedMediaId = null; // закреплённый файл удалён
@@ -389,75 +510,141 @@ public sealed class WallpaperEngine
         }
 
         bool paused = Settings.AutoChangePaused;
-        bool timerDue = !paused && now - (State.LastWallpaperChange ?? DateTimeOffset.MinValue)
-                        >= Minutes(Settings.WallpaperChangeMinutes);
-        bool due = State.Current == null || (placeChanged && !paused) || timerDue;
-        if (!due) return;
+        bool usable = current != null && !current.IsDeleted && current.Enabled;
 
-        await SelectAndShowAsync(excludeCurrent: State.Current != null && !placeChanged);
+        if (paused && usable)
+        {
+            if (NeedsRedisplay(current!)) await TryShowAsync(current!, context);
+            return;
+        }
+        if (paused && current == null && Library.Data.History.Count > 0)
+        {
+            var previous = Library.Find(Library.Data.History[0].ItemId);
+            if (previous != null && !previous.IsDeleted && await TryShowAsync(previous, context)) return;
+        }
+
+        var matching = WallpaperSelector.Matching(Library.Items, context, options);
+        var allowed = matching.Count > 0 ? matching : FallbackPool(options);
+        if (allowed.Count == 0)
+        {
+            ShowNothing();
+            return;
+        }
+
+        var outcome = matching.Count > 0 ? SelectionOutcome.Matched : SelectionOutcome.Fallback;
+        var pool = matching.Count > 0 ? WallpaperSelector.TopTier(matching, options) : allowed;
+        bool stillValid = usable && allowed.Any(i => i.Id == current!.Id) &&
+                          (_shownSignature == Signature(context) || pool.Any(i => i.Id == current!.Id));
+        bool timerDue = now - (State.LastWallpaperChange ?? DateTimeOffset.MinValue) >= Minutes(Settings.WallpaperChangeMinutes);
+
+        if (stillValid && !timerDue)
+        {
+            State.Outcome = outcome;
+            State.WallpaperNote = null;
+            _nothingNotified = false;
+            if (NeedsRedisplay(current!)) await TryShowAsync(current!, context);
+            return;
+        }
+
+        await ShowFromAsync(pool, options, outcome, context);
     }
 
-    private async Task<bool> SelectAndShowAsync(bool excludeCurrent)
+    private bool NeedsRedisplay(MediaItem item) =>
+        Library.FullPath(item) != _shownPath || DisplayFor(item) != _shownDisplay;
+
+    private void ShowNothing()
     {
-        var context = BuildContext();
-        var failed = new HashSet<Guid>();
-
-        for (int attempt = 0; attempt < 5; attempt++)
+        State.Outcome = SelectionOutcome.NothingFound;
+        bool keep = Settings.NoMatch == NoMatchBehavior.KeepPrevious &&
+                    State.Current is { IsDeleted: false, Enabled: true };
+        if (keep)
         {
-            var sel = Settings.Selection;
-            var options = new SelectionOptions
-            {
-                VideoEnabled = sel.VideoEnabled,
-                PhotosOnly = sel.PhotosOnly || !VideoAllowedNow(),
-                PhotoPriority = sel.PhotoPriority,
-                StrictSeason = sel.StrictSeason,
-                StrictWeather = sel.StrictWeather,
-                StrictTimeOfDay = sel.StrictTimeOfDay,
-            };
+            State.WallpaperNote = L.T("Для текущих условий нет подходящих файлов — оставлены прежние обои.");
+        }
+        else
+        {
+            AccountShownTime();
+            State.Current = null;
+            _shownPath = "";
+            _surface.Clear();
+            State.WallpaperNote = L.T("Для текущих условий нет подходящих файлов — видны обычные обои Windows.");
+        }
 
-            var candidates = Library.Items.Where(i => !failed.Contains(i.Id)).ToList();
-            var result = WallpaperSelector.Select(candidates, context, options,
-                Settings.FallbackMediaIds, _random, excludeCurrent ? State.Current?.Id : null);
-            State.Outcome = result.Outcome;
+        if (!_nothingNotified && Library.Items.Count > 0)
+        {
+            _nothingNotified = true;
+            Notified?.Invoke(Notice.NothingMatches, L.T("Нет материалов, подходящих под текущие условия."));
+        }
+    }
 
-            if (result.Item == null)
+    private async Task ShowFromAsync(List<MediaItem> pool, SelectionOptions options, SelectionOutcome outcome, WallpaperContext context)
+    {
+        var candidates = pool.ToList();
+        for (int attempt = 0; attempt < 5 && candidates.Count > 0; attempt++)
+        {
+            var pick = WallpaperSelector.Pick(candidates, options, _random, State.Current?.Id);
+            if (pick == null) return;
+
+            if (pick.Id == State.Current?.Id && !NeedsRedisplay(pick))
             {
-                State.WallpaperNote = State.Current == null
-                    ? "Для текущих условий нет подходящих файлов. Добавьте фотографии или задайте резервные обои."
-                    : "Для текущих условий нет подходящих файлов — оставлены прежние обои.";
-                return false;
+                // Подходит только тот, что уже показан.
+                State.Outcome = outcome;
+                State.LastWallpaperChange = _now();
+                _shownSignature = Signature(context);
+                return;
             }
 
-            if (await TryShowAsync(result.Item))
-                return true;
-
-            failed.Add(result.Item.Id);
+            if (await TryShowAsync(pick, context))
+            {
+                State.Outcome = outcome;
+                _nothingNotified = false;
+                return;
+            }
+            candidates.Remove(pick);
         }
-        return false;
     }
 
-    private async Task<bool> TryShowAsync(MediaItem item)
+    private void AccountShownTime()
+    {
+        if (State.Current != null && _shownSince is DateTimeOffset since)
+            Library.AddShownTime(State.Current, _now() - since);
+        _shownSince = null;
+    }
+
+    private async Task<bool> TryShowAsync(MediaItem item, WallpaperContext context)
     {
         var path = Library.FullPath(item);
         if (path == null || !File.Exists(path))
         {
-            State.WallpaperNote = "Файл «" + (item.Title ?? item.RelativePath) + "» не найден в папке данных.";
+            State.WallpaperNote = L.F("Файл «{0}» не найден в папке данных.", item.DisplayTitle);
             return false;
         }
 
+        var display = DisplayFor(item);
         bool ok;
-        try { ok = await _surface.ShowAsync(path, item.Kind); }
+        try { ok = await _surface.ShowAsync(path, item.Kind, display); }
         catch (Exception) { ok = false; }
 
         if (!ok)
         {
-            State.WallpaperNote = "Не удалось открыть «" + (item.Title ?? item.RelativePath) + "».";
+            State.WallpaperNote = L.F("Не удалось открыть «{0}». Возможно, формат не поддерживается этим компьютером.", item.DisplayTitle);
             return false;
         }
 
+        bool changed = State.Current?.Id != item.Id;
+        if (changed) AccountShownTime();
         State.Current = item;
-        State.LastWallpaperChange = _now();
+        _shownPath = path;
+        _shownDisplay = display;
+        _shownSignature = Signature(context);
         State.WallpaperNote = null;
+        if (changed)
+        {
+            _shownSince = _now();
+            State.LastWallpaperChange = _now();
+            Library.RecordShown(item, _now());
+            Notified?.Invoke(Notice.WallpaperChanged, L.F("Обои изменены: {0}", item.DisplayTitle));
+        }
         return true;
     }
 }
