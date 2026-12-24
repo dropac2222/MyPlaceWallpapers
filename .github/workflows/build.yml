@@ -44,7 +44,7 @@ jobs:
           Write-Host "Код выхода: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
 
-      - name: Contact sheet (временно: снимки окон в журнал)
+      - name: Contact sheet (снимки окон в журнал)
         if: always()
         shell: powershell
         run: |
