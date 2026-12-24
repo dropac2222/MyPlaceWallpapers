@@ -1,0 +1,30 @@
+﻿USER AGREEMENT
+
+1. MyPlace Wallpapers is free and provided “as is”, without warranty.
+
+2. You are responsible for having the right to use the photos and videos you add and to share them in Packs.
+
+3. You use other people's Packs and add-ons at your own risk. The program never runs files from a Pack, but it is not an antivirus. Add-ons are programs: enable only those you trust.
+
+4. Keep backups of important files. To the extent the law allows, the developer is not liable for data loss or other damage.
+
+5. Weather comes from the third-party Open-Meteo service and may be inaccurate or unavailable.
+
+6. You can uninstall the program at any time in Windows Settings → Apps.
+
+
+PRIVACY POLICY
+
+• No registration. No telemetry, no ads, no installation reports.
+
+• Settings, copies of your photos and videos, display history and the error log are stored only on your computer (by default in Documents\MyPlaceWallpapers). We do not receive them.
+
+• Location comes from Windows only if allowed. It is stored to about one kilometre; your exact home address is never determined or saved. You can turn it off and choose a place manually.
+
+• For weather, only rounded coordinates are sent to the Open-Meteo service. City search sends the name you type. Like any website, the service sees your IP address. Weather can be turned off.
+
+• Photos and videos are never uploaded.
+
+• Add-ons are third-party programs. They have the same rights as you and may send data themselves. This policy does not cover them.
+
+• You can delete everything: Settings → Privacy → “Delete all MPW data”.

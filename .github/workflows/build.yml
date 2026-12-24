@@ -44,6 +44,63 @@ jobs:
           Write-Host "Код выхода: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
 
+      - name: Contact sheet (временно: снимки окон в журнал)
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $files = @(Get-ChildItem screenshots -Filter *.png -ErrorAction SilentlyContinue | Sort-Object Name)
+          if ($files.Count -eq 0) { exit 0 }
+          $cw = 440; $ch = 320; $cols = 5
+          $rows = [int][math]::Ceiling($files.Count / $cols)
+          $sheet = New-Object System.Drawing.Bitmap ($cw * $cols), ($ch * $rows)
+          $g = [System.Drawing.Graphics]::FromImage($sheet)
+          $g.Clear([System.Drawing.Color]::Gray)
+          $g.InterpolationMode = 'HighQualityBicubic'
+          $font = New-Object System.Drawing.Font 'Segoe UI', 11
+          for ($i = 0; $i -lt $files.Count; $i++) {
+            $img = [System.Drawing.Image]::FromFile($files[$i].FullName)
+            $x = ($i % $cols) * $cw; $y = [int][math]::Floor($i / $cols) * $ch
+            $k = [math]::Min(($cw - 6) / $img.Width, ($ch - 26) / $img.Height)
+            $g.DrawString($files[$i].BaseName, $font, [System.Drawing.Brushes]::Black, $x, $y)
+            $g.DrawImage($img, $x, $y + 22, [int]($img.Width * $k), [int]($img.Height * $k))
+            $img.Dispose()
+          }
+          $sheet.Save("$PWD/sheet.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/sheet.jpg"))
+          for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Host ("SHEET:" + $b.Substring($i, [math]::Min(4000, $b.Length - $i))) }
+
+      - name: Installer (Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $v = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          & $iscc "/DAppVersion=$v" installer\MyPlaceWallpapers.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Installer test (тихая установка, проверка, удаление)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem output\*.exe)[0].FullName
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/TASKS=desktopicon,startmenu","/LOG=$PWD\setup.log" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 40; throw "install failed $($p.ExitCode)" }
+          $app = "$env:ProgramFiles\MyPlace Wallpapers"
+          if (-not (Test-Path "$app\MyPlaceWallpapers.exe")) { throw "exe not installed" }
+          Get-Content "$app\install-defaults.json"
+          $t = Start-Process "$app\MyPlaceWallpapers.exe" -ArgumentList "--selftest","$PWD\installed.log" -PassThru -Wait
+          Get-Content installed.log | Select-String "^(OK|FAIL|RESULT)"
+          if ($t.ExitCode -ne 0) { throw "installed selftest failed" }
+          $u = Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path "$app\MyPlaceWallpapers.exe") { throw "uninstall left the exe" }
+          Write-Host "INSTALLER OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyPlaceWallpapers-Setup
+          path: output/*.exe
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -61,6 +118,19 @@ jobs:
           name: MyPlaceWallpapers-win-x64
           path: MyPlaceWallpapers-win-x64.zip
 
+      - name: Release "v0.1.1 (тестовая)"
+        if: github.ref == 'refs/heads/v0.1.1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.1-test
+          name: MyPlace Wallpapers 0.1.1 (тестовая)
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: "Тестовая сборка 0.1.1. Скачайте MyPlaceWallpapers-Setup-0.1.1.exe и запустите. Установщик не подписан: если Windows SmartScreen предупредит, нажмите «Подробнее» и «Выполнить в любом случае»."
+          files: |
+            output/*.exe
+            MyPlaceWallpapers-win-x64.zip
+
       - name: Release "latest-build"
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -69,5 +139,7 @@ jobs:
           name: Свежая сборка
           prerelease: true
           target_commitish: ${{ github.sha }}
-          body: "Автоматическая сборка последней версии. Скачайте MyPlaceWallpapers-win-x64.zip, распакуйте и запустите MyPlaceWallpapers.exe."
-          files: MyPlaceWallpapers-win-x64.zip
+          body: "Автоматическая сборка последней версии. Скачайте установщик MyPlaceWallpapers-Setup (или zip без установки)."
+          files: |
+            output/*.exe
+            MyPlaceWallpapers-win-x64.zip
