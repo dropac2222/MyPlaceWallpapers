@@ -39,10 +39,18 @@ jobs:
       - name: UI self-test (проверка всех окон)
         shell: pwsh
         run: |
-          $p = Start-Process "publish/MyPlaceWallpapers.exe" -ArgumentList "--selftest","$PWD/selftest.log" -PassThru -Wait
+          $p = Start-Process "publish/MyPlaceWallpapers.exe" -ArgumentList "--selftest","$PWD/selftest.log","$PWD/screenshots" -PassThru -Wait
           if (Test-Path selftest.log) { Get-Content selftest.log } else { Write-Host "selftest.log не создан" }
           Write-Host "Код выхода: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: |
+            selftest.log
+            screenshots
 
       - name: Zip
         shell: pwsh
